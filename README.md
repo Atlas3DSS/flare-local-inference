@@ -1,5 +1,47 @@
 # Flare on V100 (SM70)
 
+## What We Cannot Say
+
+- `certifies_zero_unknowns: false`. Nothing in this repository certifies absence of silent numerical bugs, unmeasured regressions, or unknown failure modes.
+- **Fork boundary and upstream work:** `Atlas3DSS/flare-local-inference` (default branch `atlas/sm70-public`, HEAD `ca9ef61ba6`, 2026-10-25) is an Apache-2.0 fork of `NVIDIA/hyperflare-inference` (formerly `NVIDIA/flare-local-inference`), diverged by 104 commits ahead and 953 behind `NVIDIA/hyperflare-inference:main` from squashed base `e7b8c01` (2026-10-20). Upstream runtime code, `LICENSE`, `NOTICE`, and [README-UPSTREAM.md](README-UPSTREAM.md) are NVIDIA Corporation and Flare community work, not Atlas original work. Atlas did **not** audit or reproduce upstream SM120/SM121 benchmarks, other model recipes, FP8 KV caches, multi-host serving, or Windows builds; Atlas forked and patched only the SM70 (Tesla V100 32 GB) path, opt-in scheduling/restore flags, single-V100 reference-gate skip plumbing, and experimental steering/activation capture. Shared edits to `qwen38_dense` and the Helios scheduler were never validated on SM120/SM121, and upstream `helios/tests/deepseek_requests.rs` is inherited broken under `--features runtime-package,server`.
+- **HEAD vs. benchmarked artifacts:** All throughput, latency, KL, and multi-card measurements below bind to 2026-10-24 package `f21b9abb` (`4acbecf0`) and server binary `48b69ed4` (`4528c220`), not HEAD `ca9ef61ba6`. The three 2026-10-25 steering/activation-capture commits (`0b041f28a4`, `c49a503472`, `ca9ef61ba6`) modify `helios/src/`, `ignition/`, `tools/prepare_replay.py`, and `tools/validate_candidate.py`; neither full export gates nor native serving benchmarks were re-run at HEAD.
+- **Quickstart vs. benchmarked flags:** Quickstart step 7 passes `--mtp-draft-tokens 3`, `--prefix-cache-memory 16G`, and leaves `--kv-cache-limit` at default `memory`, whereas all benchmark tables used `--mtp-draft-tokens 4`, `--prefix-cache-memory 8G`, and `--kv-cache-limit concurrency`. Those Quickstart settings, `--scheduler-policy agent`, `--mtp-pipeline`, and the host disk prefix tier were not measured ([docs/sm70/LIMITATIONS.md](docs/sm70/LIMITATIONS.md)).
+- **Scope, hardware, and runtime limits:** Only `nvidia/Qwen3.8-27B-NVFP4` (`482ca0f3832238542f8f5295dde86b5f22711d80`) at TP1, `<= 4` concurrent requests, and `<= 32,768` tokens/request was run on Linux Tesla V100 PCIe 32 GB (R580 driver, CUDA 12.9). Export gates test retained CUDA graphs rather than native Rust serving; real coding-agent traces were not measured on `f21b9abb`/`48b69ed4`; package `f21b9abb` was not kernel-profiled; node-level `nsys --cuda-graph-trace=node` failed 3/3 times on the prior package with CUDA error 719 (`unspecified launch failure`) from an unestablished cause. Four simultaneous 32,768-token contexts exceed the 124,928-token KV pool and were not measured; KV-pressure preemption is not output-exact (greedy continuations diverged 5–31 tokens after resume); packages built with `--skip-reference-gates` have unmeasured FP32 KL/top-1 agreement.
+- **Steering and review coverage:** Experimental request steering ([STEERING.md](STEERING.md)) has CPU tests, six-card component/calibration checks, and a retained-graph smoke check only; it does not carry production export qualification, native serving/cache ownership verification, speculative-execution validation, steering overhead measurements, or behavioral persona validation. `git log` does not show independent review trailers for every fork commit (12 of 104 commits ahead of upstream carry neither `Reviewed-By:` nor `Design-Signed-Off-By:`).
+
+## What We Can Falsify
+
+- **Export-gate and cross-GPU rebuild identity (`4acbecf0` / `f21b9abb`):** Package `f21b9abb` (512-token prefill chunks) passed 47/47 strict graph-replay checks, long-sequence, commit-capacity, consumer, component, accuracy, and tau gates and matched prior-package goldens across two independent V100 builds ([gate-summary.json](docs/sm70/receipts/g128/gate-summary.json)).
+  - **Kill condition:** Running `tools/prepare_replay.sh` at `4acbecf0` with SHA-256-verified FP32 references (`tools/fetch_references.sh`, dataset revision `87891393`) fails any of the 47 strict checks or changes `accuracy.safetensors` / `tau.json` identity.
+  - **Status:** `not yet falsified` (for `4acbecf0`; `untested` at HEAD `ca9ef61ba6`).
+- **Single-V100 serving speed and FP32 KL (`f21b9abb` / `48b69ed4`):** Under `--memory-limit 31G --kv-cache-limit concurrency --max-concurrency 4 --mtp-draft-tokens 4 --no-mtp-adaptive-verification --prefix-cache-memory 8G`, receipts in `docs/sm70/receipts/g128/` and `docs/sm70/receipts/engines/` record 83.2 tok/s (1 agent) and 64.9 tok/s/agent (4 agents) short-prompt decode, 35.46 s 1-request TTFT at 30,720 tokens (866 tok/s), and 0.0011 mean FP32 KL (previous-tree capture; 0.0012 export accuracy gate).
+  - **Kill condition:** Re-running `tools/benchmark_prefill.py`, `tools/native.py`, and `tools/accuracy.py` on `f21b9abb` / `48b69ed4` with identical flags and public prompts fails `--verify-weights` or materially violates the recorded throughput, TTFT, or KL receipts.
+  - **Status:** `not yet falsified` (for `f21b9abb` / `48b69ed4` under benchmarked flags; `untested` under Quickstart step 7 flags and `untested` at HEAD `ca9ef61ba6`).
+- **Multi-card independent-server scaling (`N = 2..6` V100s):** Running 2–6 independent single-card `flare run` servers (4 agents/card, short prompts, `f21b9abb` / `48b69ed4`) recorded 284.2, 430.0, 571.1, 726.6, and 867.5 aggregate end-to-end tok/s and 61.7–63.9 tok/s/agent ([docs/sm70/receipts/multicard/](docs/sm70/receipts/multicard/)).
+  - **Kill condition:** Repeating the `N = 2..6` short-prompt benchmark on isolated V100 processes fails near-linear aggregate scaling (~143 tok/s per added card) or drops per-agent decode materially below the recorded band.
+  - **Status:** `not yet falsified`.
+- **Prior universal independent-review claim (`git log` at `ca9ef61ba6`):** The previous live README claimed *"Every change in this fork was reviewed by someone other than its author; see `git log`."*
+  - **Kill condition:** Any commit on `atlas/sm70-public` ahead of `NVIDIA/hyperflare-inference:main` lacks an independent review record in `git log`.
+  - **Status:** `falsified` — across 104 commits ahead of upstream at `ca9ef61ba6`, 88 carry `Design-Signed-Off-By:`, 4 carry `Reviewed-By:`, and 12 carry neither (`88a888aa49`..`8fdc604bf5` plus `0b041f28a4`, `c49a503472`, `ca9ef61ba6`). Corrected in `## Reviews` below.
+- **Native serving qualification of HEAD steering and activation capture (`ca9ef61ba6`):** Request-owned neuron steering (`--steering-max-sites 64`) and selected-neuron capture pass full export gates and preserve unsteered throughput, cache isolation, and MTP behavior in native serving.
+  - **Kill condition:** Full export-gate preparation (`tools/prepare_replay.sh --steering-max-sites 64`), neutral-vs-baseline logit checks, or native MTP serving benchmarks fail or regress throughput beyond documented unsteered bounds.
+  - **Status:** `untested`.
+- **SM120/SM121 compatibility of shared fork edits:** Fork modifications to `qwen38_dense` and the Helios scheduler preserve upstream SM120/SM121 build, tests, and serving behavior.
+  - **Kill condition:** Running upstream SM120/SM121 build, test, and serving suites on `atlas/sm70-public` shows any regression relative to base `e7b8c01`.
+  - **Status:** `untested`.
+
+## What We Cannot Falsify
+
+The following are chosen human engineering, scope, and governance commitments; they carry zero evidential weight inside any formal check, export gate, or empirical benchmark verdict:
+
+- **Licensing and attribution layout:** Distributing the fork under Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)), preserving upstream NVIDIA documentation verbatim in [README-UPSTREAM.md](README-UPSTREAM.md), and using `README.md` as the V100 landing page.
+- **No-added-quantization policy:** Declining post-checkpoint weight or KV quantization (keeping NVFP4 weights and BF16 KV instead of FP8 KV or lower-bit formats) and prioritizing FP32 logit proximity over higher concurrency or larger context capacity.
+- **Fork-only SM70 scope:** Scoping this branch to one TP1 checkpoint (`qwen3.8-27b`, `<= 4` concurrent requests, `<= 32,768` tokens) outside upstream rather than adding cross-architecture portability layers (`docs/design-review.md`, principle 4) or submitting upstream pull requests.
+- **Default-off opt-in knobs and explicit non-qualification:** Keeping `--prefill-srpt`, its refinement flags, `--prefix-cache-restore-wait`, and steering disabled by default because each trades one latency/throughput failure mode for another, and stamping `--skip-reference-gates` builds as explicitly unqualified.
+- **Fork governance policy:** Replacing upstream's ban on Claude-authored GPU kernels (`docs/design-review.md`, principle 14) with a fork-local review rule (`fd5109b`) and removing upstream `SECURITY.md` (`84e1ed23ec`) in favor of fork-scoped issue reporting.
+
+---
+
 This lets you run the Qwen3.8-27B model on one 32 GB Tesla V100: about
 83 tokens per second for one user, or about 65 per user for four users at
 once, with contexts of up to 32,768 tokens. It is meant for people who have
@@ -211,4 +253,4 @@ together take over two minutes.
 
 ## Reviews
 
-Every change in this fork was reviewed by someone other than its author; see `git log`.
+Commit-level review and sign-off records are in `git log` and [docs/sm70/LIMITATIONS.md](docs/sm70/LIMITATIONS.md): of 104 commits ahead of `NVIDIA/hyperflare-inference:main` at `ca9ef61ba6`, 88 carry `Design-Signed-Off-By:`, 4 carry `Reviewed-By:`, and 12 (`88a888aa49`..`8fdc604bf5` from 2026-10-21 plus `0b041f28a4`, `c49a503472`, and `ca9ef61ba6` from 2026-10-25) carry neither trailer.
